@@ -37,7 +37,7 @@ function answers(on: any, tool: string, result: unknown) {
 const zed = (w: { runs: string[][] }) => w.runs.filter(r => r[0] === 'zed')
 // The before and after the last zed call was handed, by the path's tail
 function opened(w: { writes: Record<string, string>; runs: string[][] }) {
-  const [, , a, b] = zed(w).at(-1)!
+  const [a, b] = zed(w).at(-1)!.slice(-2)
   return { before: w.writes[a], after: w.writes[b], a, b }
 }
 
@@ -79,6 +79,7 @@ describe('diff', () => {
     expect(await cmd($, 'diff')).toBe('opened in zed: Edit · /w/src/a.ts')
     const o = opened(w)
     expect([o.before, o.after]).toEqual(['old\n', 'new\n'])
+    expect(zed(w)[0].slice(0, 3)).toEqual(['zed', '--existing', '--diff'])
     expect(o.a).toMatch(/^\/s\/mutedit-diff\/\d+\/before\/src\/a\.ts$/)
     expect(o.b).toMatch(/^\/s\/mutedit-diff\/\d+\/after\/src\/a\.ts$/)
   })
@@ -116,7 +117,7 @@ describe('diff', () => {
     await start($)
     await $.tool.call({ tool: 'Bash', command: 'edit things' })
     expect(await cmd($, 'diff')).toBe('opened in zed: Bash · /w/a.txt, /w/n.txt, /w/gone')
-    const [, , a, b] = zed(w)[0]
+    const [a, b] = zed(w)[0].slice(-2)
     expect(a.endsWith('/before') && b.endsWith('/after')).toBe(true)
     expect(w.writes[`${a}/a.txt`]).toBe('one\ntwo\n')
     expect(w.writes[`${b}/a.txt`]).toBe('one\nTWO\n')
@@ -187,7 +188,7 @@ describe('diff', () => {
     answers(on, 'Write', { type: 'update', filePath: '/w/a', content: 'x', structuredPatch: [], originalFile: 'w' })
     await start($)
     await $.tool.call({ tool: 'Write', file_path: '/w/a', content: 'x' })
-    expect(await cmd($, 'diff')).toBe('zed --diff failed: zed: not found')
+    expect(await cmd($, 'diff')).toBe('zed --existing --diff failed: zed: not found')
   })
 })
 
@@ -203,7 +204,7 @@ describe('git', () => {
     })
     await start($)
     expect(await cmd($, 'git')).toBe('opened in zed: uncommitted changes, 2 files')
-    const [, , a, b] = zed(w)[0]
+    const [a, b] = zed(w)[0].slice(-2)
     expect([w.writes[`${a}/a.txt`], w.writes[`${b}/a.txt`], w.writes[`${a}/new.txt`], w.writes[`${b}/new.txt`]]).toEqual(['then', 'now', '', ''])
   })
 

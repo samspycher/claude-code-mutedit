@@ -140,7 +140,7 @@ async function menu($) {
 // ---- /mutedit diff: the changes of this session, opened in Zed's diff view ----
 
 const KEEP = 30        // changes remembered, newest last
-const EDITOR = 'zed'   // run as: zed --diff <before> <after>
+const EDITOR = 'zed'   // run as: zed --existing --diff <before> <after> (in the open window, not a new one)
 const changes = []     // { label, files: [{ path, before, after }] }
 export const forget = () => { changes.length = 0 }  // for tests
 
@@ -249,8 +249,8 @@ async function openInEditor($, files) {
     pairs.push(rel)
   }
   const [a, b] = files.length === 1 ? [`${base}/before/${pairs[0]}`, `${base}/after/${pairs[0]}`] : [`${base}/before`, `${base}/after`]
-  const ran = await $.process.run([EDITOR, '--diff', a, b], { timeoutMs: 15000 }).catch(err => ({ exitCode: -1, stderr: String(err?.message ?? err) }))
-  return ran.exitCode === 0 ? null : `${EDITOR} --diff failed: ${safe(String(ran.stderr || '').trim().slice(0, 300)) || 'exit ' + ran.exitCode}`
+  const ran = await $.process.run([EDITOR, '--existing', '--diff', a, b], { timeoutMs: 15000 }).catch(err => ({ exitCode: -1, stderr: String(err?.message ?? err) }))
+  return ran.exitCode === 0 ? null : `${EDITOR} --existing --diff failed: ${safe(String(ran.stderr || '').trim().slice(0, 300)) || 'exit ' + ran.exitCode}`
 }
 
 async function diffCommand($, n) {

@@ -83,7 +83,7 @@ The choice is saved and kept in new sessions. It changes only edit results drawn
 
 | Command | What it does |
 | --- | --- |
-| `/mutedit diff` | opens the last change in Zed's diff view (`zed --diff before after`) |
+| `/mutedit diff` | opens the last change in Zed's diff view, in the Zed window used last (`zed --existing --diff before after`) |
 | `/mutedit diff <n>` | opens the n-th last change (1 = last) |
 | `/mutedit list` | lists the remembered changes, newest first, numbered for `diff` |
 | `/mutedit git` | opens the uncommitted changes against HEAD, or when there are none, the last commit |
@@ -95,6 +95,7 @@ Where the before comes from:
 - **Edit, Write:** the original file in the tool's result (documented). The after is the file read right after the call.
 - **Bash:** Claude Code's own record of the command's file changes (`bashEditDiff`, an internal field): the after is read right after the command, the before rebuilt from its hunks. Where a file has no hunks (too large) or they don't fit, **git** gives the before: the file at HEAD when it has an uncommitted change, else before its last commit (a command that edited and committed). Outside git such a file is skipped.
 - **Nothing remembered** (no change yet, or Claude Code stopped keeping the record): `/mutedit diff` says so; `/mutedit git` works from git alone.
+- Claude Code records Bash file changes only inside the session's working folder: a Bash change elsewhere (say `/tmp`) is not remembered.
 
 ## Warning
 
