@@ -18,12 +18,13 @@ Only the screen changes. The saved tool result and what the model sees stay the 
 - `/mutedit` shows the state and asks On or Off.
 - `/mutedit on` turns on the summary line for new edit results.
 - `/mutedit off` turns on the full diff again.
+- `/mutedit diff [n]` opens the last (or n-th last) change of this session in Zed's diff view; `/mutedit list` lists them; `/mutedit git` opens the uncommitted changes, or else the last commit.
 
-The choice is kept in new sessions.
+The choice is kept in new sessions. ctrl+o shows the full diffs again.
 
 ## What it runs and sends
 
-The mod draws tool results, registers the `/mutedit` command and keeps its on/off switch in the Claude Code mod store. It does not run commands, read or write files, or send data anywhere.
+The mod draws tool results, registers the `/mutedit` command and keeps its on/off switch in the Claude Code mod store. After each Edit, Write or Bash call that changed files it reads those files and keeps their before and after in memory (the last 30 changes). For a Bash change whose before Claude Code's record can't give, it runs `git` (diff, log, show) in the file's folder. Only `/mutedit diff` and `/mutedit git` write files (before and after copies in the session's scratchpad folder) and run `zed --diff`. It sends no data anywhere.
 
 ## Warning
 

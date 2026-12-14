@@ -1,4 +1,5 @@
-// Draws one summary line in place of the diff for file-editing tool results and Bash file changes
+// Draws one summary line in place of the diff for file-editing tool results and Bash file changes;
+// /mutedit diff opens a muted change in Zed's diff view
 const TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 
 // Count added and removed lines in structuredPatch hunks; broken parts are skipped
@@ -104,8 +105,8 @@ function load($, again) {
 // What each row showed when first drawn, so a switch changes only rows drawn after it
 const shown = new Map()
 
-const HELP = 'Shows one summary line instead of the diff of Edit, Write and NotebookEdit results and of files a Bash command changed.'
-const USAGE = '/mutedit on|off switches without the dialog.'
+const HELP = 'Shows one summary line instead of the diff of Edit, Write and NotebookEdit results and of files a Bash command changed. ctrl+o shows the diffs again.'
+const USAGE = '/mutedit on|off switches without the dialog. /mutedit diff [n] opens the n-th last change in Zed (1 = last), /mutedit list lists them, /mutedit git opens uncommitted changes, else the last commit.'
 const state = () => (enabled ? 'on' : 'off')
 
 // Switch for new rows and save; a failed save keeps the switch for this session
@@ -136,10 +137,173 @@ async function menu($) {
   return [line, what, HELP, USAGE].join('\n')
 }
 
+// ---- /mutedit diff: the changes of this session, opened in Zed's diff view ----
+
+const KEEP = 30        // changes remembered, newest last
+const EDITOR = 'zed'   // run as: zed --diff <before> <after>
+const changes = []     // { label, files: [{ path, before, after }] }
+export const forget = () => { changes.length = 0 }  // for tests
+
+// Undo a file's hunks on its text after the change: the text before, or null where they don't fit
+export function unapply(after, hunks) {
+  if (typeof after !== 'string' || !Array.isArray(hunks)) return null
+  const lines = after.split('\n')
+  const out = []
+  let at = 0
+  for (const h of hunks) {
+    if (!h || !Number.isInteger(h.newStart) || !Number.isInteger(h.newLines) || !Array.isArray(h.lines)) return null
+    const start = h.newLines === 0 ? h.newStart : h.newStart - 1
+    if (start < at || start > lines.length) return null
+    for (; at < start; at++) out.push(lines[at])
+    for (const l of h.lines) {
+      if (typeof l !== 'string') return null
+      const text = l.slice(1)
+      if (l[0] === ' ') { if (lines[at] !== text) return null; out.push(text); at++ }
+      else if (l[0] === '+') { if (lines[at] !== text) return null; at++ }
+      else if (l[0] === '-') out.push(text)
+      else if (l[0] !== '\\') return null
+    }
+  }
+  for (; at < lines.length; at++) out.push(lines[at])
+  return out.join('\n')
+}
+
+const dirOf = path => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || '/'
+const nameOf = path => path.slice(path.lastIndexOf('/') + 1)
+
+async function readText($, path) {
+  try { return await $.fs.read(path) } catch { return null }
+}
+
+// Git as the fallback source: the file before its uncommitted change, or, when it has none,
+// before its last commit (the change was committed in the same command). null outside git.
+async function gitBefore($, path) {
+  const git = argv => $.process.run(['git', ...argv], { cwd: dirOf(path), timeoutMs: 10000 }).catch(() => null)
+  const name = './' + nameOf(path)
+  const clean = await git(['diff', '--quiet', 'HEAD', '--', name])
+  if (!clean || clean.exitCode > 1) return null
+  let rev = 'HEAD'
+  if (clean.exitCode === 0) {
+    const last = await git(['log', '-1', '--format=%H', '--', name])
+    if (!last || last.exitCode !== 0 || !last.stdout.trim()) return null
+    rev = last.stdout.trim() + '^'
+  }
+  const shown = await git(['show', `${rev}:${name}`])
+  if (!shown) return null
+  return shown.exitCode === 0 ? shown.stdout : ''  // not in that commit: the file was new
+}
+
+// One file's before and after; null when neither Claude Code nor git can tell
+async function bashFile($, f) {
+  if (!f || typeof f.filePath !== 'string') return null
+  const after = f.deleted === true ? '' : await readText($, f.filePath)
+  if (after === null) return null
+  let before = f.created === true ? '' : unapply(after, f.hunks)
+  if (before === null) before = await gitBefore($, f.filePath)
+  return before === null ? null : { path: f.filePath, before, after }
+}
+
+// Remember what a finished call changed, from its result (Edit, Write: documented fields;
+// Bash: Claude Code's internal bashEditDiff, git where a file's hunks are missing or don't fit)
+export async function capture($, tool, result) {
+  const out = result?.result
+  if (!out || typeof out !== 'object' || result.isError || out.staged === true) return
+  let files = []
+  if (tool === 'Edit' || tool === 'MultiEdit') {
+    if (typeof out.filePath !== 'string') return
+    const after = await readText($, out.filePath)
+    const before = typeof out.originalFile === 'string' ? out.originalFile : after === null ? null : await gitBefore($, out.filePath)
+    if (after !== null && before !== null) files.push({ path: out.filePath, before, after })
+  } else if (tool === 'Write') {
+    if (typeof out.filePath !== 'string' || typeof out.content !== 'string') return
+    const before = typeof out.originalFile === 'string' ? out.originalFile : out.type === 'create' ? '' : await gitBefore($, out.filePath)
+    if (before !== null) files.push({ path: out.filePath, before, after: out.content })
+  } else if (tool === 'Bash') {
+    const diff = out.bashEditDiff
+    const listed = Array.isArray(diff?.files) ? diff.files : []
+    const named = Array.isArray(diff?.changedFiles) ? diff.changedFiles.filter(p => typeof p === 'string') : []
+    const seen = new Set(listed.map(f => f?.filePath))
+    for (const f of [...listed, ...named.filter(p => !seen.has(p)).map(filePath => ({ filePath }))]) {
+      const file = await bashFile($, f)
+      if (file) files.push(file)
+    }
+  }
+  if (!files.length) return
+  changes.push({ label: `${tool} · ${files.map(f => f.path).join(', ')}`, files })
+  if (changes.length > KEEP) changes.shift()
+}
+
+// Paths under the session's folder stay relative in the diff view; others keep their name
+const relative = (path, cwd) => (cwd && path.startsWith(cwd.replace(/\/+$/, '') + '/') ? path.slice(cwd.replace(/\/+$/, '').length + 1) : nameOf(path))
+
+// Write before and after into two folders and open them in Zed (one file: the files themselves)
+async function openInEditor($, files) {
+  const { scratchpadDir } = await $.session.info().catch(() => ({}))
+  const cwd = await $.session.cwd().catch(() => '')
+  const base = `${scratchpadDir || '/tmp'}/mutedit-diff/${Date.now()}`
+  const pairs = []
+  for (const f of files) {
+    const rel = relative(f.path, cwd)
+    await $.fs.write(`${base}/before/${rel}`, f.before)
+    await $.fs.write(`${base}/after/${rel}`, f.after)
+    pairs.push(rel)
+  }
+  const [a, b] = files.length === 1 ? [`${base}/before/${pairs[0]}`, `${base}/after/${pairs[0]}`] : [`${base}/before`, `${base}/after`]
+  const ran = await $.process.run([EDITOR, '--diff', a, b], { timeoutMs: 15000 }).catch(err => ({ exitCode: -1, stderr: String(err?.message ?? err) }))
+  return ran.exitCode === 0 ? null : `${EDITOR} --diff failed: ${safe(String(ran.stderr || '').trim().slice(0, 300)) || 'exit ' + ran.exitCode}`
+}
+
+async function diffCommand($, n) {
+  if (!changes.length) return 'no changes remembered in this session yet (Claude Code\'s record missing, or none made); try /mutedit git'
+  if (!Number.isInteger(n) || n < 1 || n > changes.length) return `no change ${safe(String(n))}: 1 to ${changes.length}, see /mutedit list`
+  const change = changes[changes.length - n]
+  const failed = await openInEditor($, change.files)
+  return failed ?? `opened in ${EDITOR}: ${safe(change.label)}`
+}
+
+function listCommand() {
+  if (!changes.length) return 'no changes remembered in this session yet'
+  return changes.map((c, i) => `${changes.length - i} · ${safe(c.label)}`).reverse().join('\n')
+}
+
+// Uncommitted changes against HEAD, else the last commit against its parent
+async function gitCommand($) {
+  const git = argv => $.process.run(['git', ...argv], { timeoutMs: 10000 }).catch(() => null)
+  const top = await git(['rev-parse', '--show-toplevel'])
+  if (!top || top.exitCode !== 0) return 'not in a git repository'
+  const root = top.stdout.trim()
+  const inRoot = argv => $.process.run(['git', ...argv], { cwd: root, timeoutMs: 10000 }).catch(() => null)
+  const names = async argv => ((await inRoot(argv))?.stdout ?? '').split('\n').filter(Boolean)
+  let [from, to, what] = ['HEAD', null, 'uncommitted changes']
+  let paths = await names(['diff', '--name-only', 'HEAD'])
+  if (!paths.length) {
+    [from, to, what] = ['HEAD^', 'HEAD', 'the last commit']
+    paths = await names(['diff', '--name-only', 'HEAD^', 'HEAD'])
+  }
+  if (!paths.length) return 'nothing to show: no uncommitted changes and no last commit'
+  const show = async (rev, p) => { const r = await inRoot(['show', `${rev}:${p}`]); return r && r.exitCode === 0 ? r.stdout : '' }
+  const files = []
+  for (const p of paths) {
+    const before = await show(from, p)
+    const after = to ? await show(to, p) : (await readText($, `${root}/${p}`)) ?? ''
+    files.push({ path: `${root}/${p}`, before, after })
+  }
+  const failed = await openInEditor($, files)
+  return failed ?? `opened in ${EDITOR}: ${what}, ${files.length} file${files.length === 1 ? '' : 's'}`
+}
+
 export function register(on) {
+  for (const tool of ['Edit', 'MultiEdit', 'Write', 'Bash']) {
+    on('tool.call', { tool }, async ($, e, next) => {
+      const result = await next(e)
+      await capture($, tool, result).catch(() => {})
+      return result
+    })
+  }
+
   on('session.start', async ($, e, next) => {
     await load($, true)
-    await $.command.register({ name: 'mutedit', description: 'Show or switch mutedit: one line instead of edit diffs', argumentHint: '[on|off]' })
+    await $.command.register({ name: 'mutedit', description: 'Show or switch mutedit: one line instead of edit diffs; open a change in Zed', argumentHint: '[on|off|diff [n]|list|git]' })
     return next(e)
   })
 
@@ -148,13 +312,17 @@ export function register(on) {
     const arg = typeof e.args === 'string' ? e.args.trim().toLowerCase() : ''
     if (arg === '') return { text: await menu($) }
     if (arg === 'on' || arg === 'off') return { text: await turn($, arg === 'on') }
-    return { text: `unknown '${safe(e.args.trim())}', use /mutedit on|off` }
+    if (arg === 'list') return { text: listCommand() }
+    if (arg === 'git') return { text: await gitCommand($) }
+    const d = /^diff(?:\s+(\S+))?$/.exec(arg)
+    if (d) return { text: await diffCommand($, d[1] === undefined ? 1 : /^\d+$/.test(d[1]) ? Number(d[1]) : d[1]) }
+    return { text: `unknown '${safe(e.args.trim())}', use /mutedit on|off|diff [n]|list|git` }
   })
 
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    const { tool_use_id: id, tool, output, isErrored } = e.props ?? {}
-    // Errors and other tools keep the stock drawing
-    if (isErrored || !output || typeof output !== 'object') return next(e)
+    const { tool_use_id: id, tool, output, isErrored, isExpanded } = e.props ?? {}
+    // The expanded view (ctrl+o, --verbose) shows the diff; errors and other tools keep the stock drawing
+    if (isExpanded === true || isErrored || !output || typeof output !== 'object') return next(e)
     const bash = tool === 'Bash' ? bashSummaries(output.bashEditDiff) : null
     if (!TOOLS.has(tool) && !bash?.length) return next(e)
     let muted = shown.get(id)

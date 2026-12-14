@@ -300,9 +300,9 @@ run_unit() {
 V=$(claude plugin validate "$MOD" 2>&1)
 grep -q "Validation passed" <<<"$V"; check "validate: not passed" $?
 got=$(sed -n 's/.*register\.js hooks: //p' <<<"$V")
-[ "$got" = "session.start, command.run{command=mutedit}, ui.render{component=ToolResult}" ]; check "validate: hooks are '$got'" $?
-got=$(sed -n 's/.*register\.js calls: //p' <<<"$V" | sed 's/ (via [a-z]*)//g')
-[ "$got" = '$.command.register, $.store.get, $.store.set, $.ui.ask, $.ui.resolve' ]; check "validate: calls are '$got'" $?
+[ "$got" = "tool.call{tool=Edit|MultiEdit|Write|Bash}, session.start, command.run{command=mutedit}, ui.render{component=ToolResult}" ]; check "validate: hooks are '$got'" $?
+got=$(sed -n 's/.*register\.js calls: //p' <<<"$V" | sed 's/ (via [^)]*)//g')
+[ "$got" = '$.command.register, $.fs.read, $.fs.write, $.process.run, $.session.cwd, $.session.info, $.store.get, $.store.set, $.ui.ask, $.ui.resolve' ]; check "validate: calls are '$got'" $?
 
 
 [ $UNIT = 1 ] && run_unit

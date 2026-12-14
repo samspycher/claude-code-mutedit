@@ -77,6 +77,25 @@ The path is shown as it really is. Characters that can move the cursor, break th
 
 The choice is saved and kept in new sessions. It changes only edit results drawn after it: results already on the screen keep their look.
 
+**ctrl+o** (and `--verbose`) shows the full diffs again: the mod folds a result only in the condensed view.
+
+## Open a change in Zed
+
+| Command | What it does |
+| --- | --- |
+| `/mutedit diff` | opens the last change in Zed's diff view (`zed --diff before after`) |
+| `/mutedit diff <n>` | opens the n-th last change (1 = last) |
+| `/mutedit list` | lists the remembered changes, newest first, numbered for `diff` |
+| `/mutedit git` | opens the uncommitted changes against HEAD, or when there are none, the last commit |
+
+A change is one Edit, Write or Bash call that changed files, remembered from the moment it finished (the last 30, in memory: a new session or a reload starts empty). A change of several files opens as one multi-file diff. The before and after are written to the session's scratchpad folder (`mutedit-diff/`).
+
+Where the before comes from:
+
+- **Edit, Write:** the original file in the tool's result (documented). The after is the file read right after the call.
+- **Bash:** Claude Code's own record of the command's file changes (`bashEditDiff`, an internal field): the after is read right after the command, the before rebuilt from its hunks. Where a file has no hunks (too large) or they don't fit, **git** gives the before: the file at HEAD when it has an uncommitted change, else before its last commit (a command that edited and committed). Outside git such a file is skipped.
+- **Nothing remembered** (no change yet, or Claude Code stopped keeping the record): `/mutedit diff` says so; `/mutedit git` works from git alone.
+
 ## Warning
 
 The mod hides what Claude changed. A bad or unwanted change is not visible on the screen. Read the changes with `git diff` or in your editor before you trust them.
@@ -89,6 +108,7 @@ The mod hides what Claude changed. A bad or unwanted change is not visible on th
 - A file name can contain text that looks like the summary, for example `a.ts · +0 −0`. The mod does not detect this.
 - A new file with only `\r` (old Mac) line breaks counts as one line.
 - The mod API is in early access. After a Claude Code update, run the gate (see below).
+- `/mutedit diff` needs the `zed` command line tool on the PATH (Zed: *Install CLI*). Changes made before the mod loaded, or in another session, are not remembered: use `/mutedit git`.
 
 ## Develop
 

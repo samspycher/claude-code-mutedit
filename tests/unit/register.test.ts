@@ -350,7 +350,7 @@ describe('command', () => {
     const s = session(on)
     mock.store(on)
     await start($)
-    expect(s.registered).toEqual([{ name: 'mutedit', description: expect.stringContaining('mutedit'), argumentHint: '[on|off]' }])
+    expect(s.registered).toEqual([{ name: 'mutedit', description: expect.stringContaining('mutedit'), argumentHint: '[on|off|diff [n]|list|git]' }])
   })
 
   test('empty store: on', async ($, on) => {
@@ -372,10 +372,10 @@ describe('command', () => {
   }
 
   const unknown: [string, string][] = [
-    ['maybe', "unknown 'maybe', use /mutedit on|off"],
-    ['on off', "unknown 'on off', use /mutedit on|off"],
-    ['\x1b[31mred\n', "unknown '\\x1b[31mred', use /mutedit on|off"],
-    ['x\u202ey', "unknown 'x\\u202ey', use /mutedit on|off"],
+    ['maybe', "unknown 'maybe', use /mutedit on|off|diff [n]|list|git"],
+    ['on off', "unknown 'on off', use /mutedit on|off|diff [n]|list|git"],
+    ['\x1b[31mred\n', "unknown '\\x1b[31mred', use /mutedit on|off|diff [n]|list|git"],
+    ['x\u202ey', "unknown 'x\\u202ey', use /mutedit on|off|diff [n]|list|git"],
   ]
   for (const [given, text] of unknown) {
     test(`/mutedit ${JSON.stringify(given)}: refused, state kept`, async ($, on) => {
@@ -388,7 +388,7 @@ describe('command', () => {
   test('long unknown argument is cut to 1000 chars', async ($, on) => {
     session(on); mock.store(on); await start($)
     const text = await run($, 'z'.repeat(5000))
-    expect(text.length).toBeLessThanOrEqual("unknown '', use /mutedit on|off".length + 1000)
+    expect(text.length).toBeLessThanOrEqual("unknown '', use /mutedit on|off|diff [n]|list|git".length + 1000)
     expect(text).toContain('…')
   })
 })
