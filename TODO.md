@@ -1,0 +1,3 @@
+# Todo
+
+- **Editor-neutral `/mutedit diff`, then offer it upstream** (decided 2026-12-14). `/mutedit diff` and `/mutedit git` run `zed --existing --diff` directly, so a pull request to Egrn/claude-code-mutedit doesn't make sense yet. To make it generic: the diff command as a setting (plugin `userConfig`), with Zed (`zed --existing --diff {before} {after}`), VS Code (`code --diff`), `git difftool --no-index` and others as presets; no command set: the answer gives the two folders to open. Then open the pull request (ctrl+o change and `/mutedit list` don't depend on Zed and could go first, on their own).
