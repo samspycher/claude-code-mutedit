@@ -49,7 +49,7 @@ Remove: `claude plugin uninstall mutedit@mutedit`.
 
 ## About
 
-Tested with Claude Code 2.1.295 on Linux. Node.js is not needed: the mod runs inside Claude Code. The checks also need tmux (tested 3.6).
+Tested with Claude Code 2.1.295 on Linux. Node.js is not needed: the mod runs inside Claude Code. The checks also need tmux (tested 3.6). `/mutedit diff`, `list`, `git` and ctrl+o (0.4.0): tested with Claude Code 2.1.346 on macOS.
 
 The mod uses only the public Claude Code mod API, and no Anthropic rule forbids it: see [legacy.md](legacy.md) with sources. License: [MIT](LICENSE). Security reports: [SECURITY.md](SECURITY.md).
 
@@ -88,7 +88,16 @@ The choice is saved and kept in new sessions. It changes only edit results drawn
 | `/mutedit list` | lists the remembered changes, newest first, numbered for `diff` |
 | `/mutedit git` | opens the uncommitted changes against HEAD, or when there are none, the last commit |
 
-A change is one Edit, Write or Bash call that changed files, remembered from the moment it finished (the last 30, in memory: a new session or a reload starts empty). A change of several files opens as one multi-file diff. The before and after are written to the session's scratchpad folder (`mutedit-diff/`).
+```
+❯ /mutedit list
+  ⎿  mutedit: 1 · Bash · docs/plan.md +3 −1, src/web.h +12 −4
+     2 · Edit · src/main.cpp +1 −1
+     3 · Write · /tmp/notes.txt +20 −0
+❯ /mutedit diff 2
+  ⎿  mutedit: opened in zed: Edit · src/main.cpp +1 −1
+```
+
+A change is one Edit, Write or Bash call that changed files, remembered from the moment it finished (the last 30, in memory: a new session or a reload starts empty). Each file shows its path relative to the project (the session's folder), or its full path outside it, and the lines added and removed where Claude Code counted them. A change of several files opens as one multi-file diff, with the project's folders kept. The before and after copies are written to the session's scratchpad folder (`mutedit-diff/`); Zed opens them in the window you used last.
 
 Where the before comes from:
 
@@ -154,9 +163,17 @@ One script runs all checks: `tests/check.sh`. Without flags it prints its help.
 
 Flags combine. Exit code is 0 only when every check passes. Output goes to `tests/results/`.
 
-**Static check** `claude plugin validate` must report exactly these hooks: `session.start`, `command.run{command=mutedit}`, `ui.render{component=ToolResult}`, and these calls: `$.command.register`, `$.store.get`, `$.store.set`, `$.ui.ask`, `$.ui.resolve`. No files, no network, no processes. A mod runs with your permissions, so this list must stay this short.
+On macOS the script needs the GNU tools first on the PATH (`brew install tmux coreutils gnu-sed grep`):
 
-**Unit tests** (183, `claude plugin test`, each one on the terminal and the desktop surface where it draws):
+```
+PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:$(brew --prefix)/opt/gnu-sed/libexec/gnubin:$(brew --prefix)/opt/grep/libexec/gnubin:$PATH" tests/check.sh --gate
+```
+
+Known failures with Claude Code 2.1.346 on macOS, the same before and after 0.4.0: the speed threshold for a 100 000-line patch (~15 ms, limit 5 ms), the user rejection row (drawn differently by this Claude Code), and picking On in the `/mutedit` dialog in the live check.
+
+**Static check** `claude plugin validate` must report exactly these hooks: `tool.call{tool=Edit|MultiEdit|Write|Bash}`, `session.start`, `command.run{command=mutedit}`, `ui.render{component=ToolResult}`, and these calls: `$.command.register`, `$.fs.read`, `$.fs.write`, `$.process.run`, `$.session.cwd`, `$.session.info`, `$.store.get`, `$.store.set`, `$.ui.ask`, `$.ui.resolve`. No network. A mod runs with your permissions, so this list must stay this short. Files and processes are only for `/mutedit diff` and `git`: `tool.call` passes every result on unchanged and only reads the files a call changed; `$.process.run` runs `git` (diff, log, show, rev-parse) and `zed --existing --diff`; `$.fs.write` writes only below the scratchpad's `mutedit-diff/`.
+
+**Unit tests** (274, `claude plugin test`, each one on the terminal and the desktop surface where it draws). The summary line (`tests/unit/register.test.ts`, 185):
 
 | Class | Tests | What it checks |
 | --- | --- | --- |
@@ -171,9 +188,23 @@ Flags combine. Exit code is 0 only when every check passes. Output goes to `test
 | broken store | 7 | bad saved values, failed read and save |
 | speed | 2 | time limits from 10 lines to 1 million lines, 100 000 rows |
 
+`/mutedit diff`, `list`, `git` and ctrl+o (`tests/unit/diff.test.ts`, 89):
+
+| Class | Tests | What it checks |
+| --- | --- | --- |
+| unapply | 25 | rebuilding the before from Bash hunks: changes, inserts, deletes, context, CRLF, no-newline markers; hunks that don't fit or are broken give nothing |
+| remembered from tool calls | 17 | Edit, MultiEdit, Write (new, over a file, unchanged, no patch), Bash (hunks, created, deleted, no hunks with Claude Code's line counts); git as the fallback (uncommitted, committed in the same command, new in that commit); unreadable files, staged, errored and refused calls; the result reaches the model unchanged |
+| list | 3 | numbering, the last 30 kept, relative inside the project only, `.` and `..` paths kept full and never written outside the diff folder |
+| diff | 14 | one file or folders, names that clash, refused and odd arguments, Zed failing or missing |
+| git | 5 | uncommitted changes, the last commit, names with spaces and umlauts (`-z`), no commits, no repository |
+| control characters | 5 | escapes, bidi and zero-width chars in paths of `list` and `diff` answers |
+| broken results | 14 | wrong types and junk in Edit, Write and Bash results: nothing remembered, no crash; the host failing to write: reported |
+| ctrl+o | 4 | the detailed view draws the stock diff (Edit, Bash), the folded view one line, switched off: stock |
+| speed | 2 | 100 000 lines with 1 000 hunks rebuilt under 100 ms; a Bash call over 50 files remembered under 200 ms |
+
 `claude plugin test` finds tests only inside the plugin folder, so the script copies `plugin/` and `tests/unit/` to a temp folder and runs them there.
 
-**Live check** The script builds a made-up saved session: every permission mode, every file tool, Bash commands that change files, errors, a user rejection, a plan file, a parallel group, bad paths. Then it opens the session with `claude --resume` in a hidden tmux window. Claude Code draws the saved results again through the mod, and the script reads the screen. It also drives `/mutedit` and its dialog and checks that the choice is kept in a new session. Nothing is sent to the model. Your own on/off state is read first and put back at the end.
+**Live check** The script builds a made-up saved session: every permission mode, every file tool, Bash commands that change files, errors, a user rejection, a plan file, a parallel group, bad paths. Then it opens the session with `claude --resume` in a hidden tmux window. Claude Code draws the saved results again through the mod, and the script reads the screen. It checks that ctrl+o shows every diff and folds them again when closed, answers `/mutedit list`, `diff` and `git` (the resumed session made no change, the folder is no repository), drives `/mutedit` and its dialog and checks that the choice is kept in a new session. Nothing is sent to the model. Your own on/off state is read first and put back at the end.
 
 **The gate** After every code change run:
 

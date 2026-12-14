@@ -141,7 +141,7 @@ async function menu($) {
 
 const KEEP = 30        // changes remembered, newest last
 const EDITOR = 'zed'   // run as: zed --existing --diff <before> <after> (in the open window, not a new one)
-const changes = []     // { label, files: [{ path, before, after }] }
+const changes = []     // { tool, files: [{ path, before, after, lines: { add, del } | null }] }
 export const forget = () => { changes.length = 0 }  // for tests
 
 // Undo a file's hunks on its text after the change: the text before, or null where they don't fit
@@ -194,13 +194,22 @@ async function gitBefore($, path) {
 }
 
 // One file's before and after; null when neither Claude Code nor git can tell
-async function bashFile($, f) {
+async function bashFile($, f, counted) {
   if (!f || typeof f.filePath !== 'string') return null
   const after = f.deleted === true ? '' : await readText($, f.filePath)
   if (after === null) return null
   let before = f.created === true ? '' : unapply(after, f.hunks)
   if (before === null) before = await gitBefore($, f.filePath)
-  return before === null ? null : { path: f.filePath, before, after }
+  if (before === null) return null
+  const lines = Array.isArray(f.hunks) && f.hunks.length ? countLines(f.hunks) : counted ?? null
+  return { path: f.filePath, before, after, lines }
+}
+
+// Lines added and removed as Claude Code counted them for a file it shows no hunks for
+function countedLines(diff, path) {
+  const i = Array.isArray(diff?.changedFiles) ? diff.changedFiles.indexOf(path) : -1
+  const c = i >= 0 && Array.isArray(diff.changedLines) ? diff.changedLines[i] : null
+  return c && Number.isInteger(c.added) && Number.isInteger(c.removed) && c.added >= 0 && c.removed >= 0 ? { add: c.added, del: c.removed } : null
 }
 
 // Remember what a finished call changed, from its result (Edit, Write: documented fields;
@@ -213,40 +222,62 @@ export async function capture($, tool, result) {
     if (typeof out.filePath !== 'string') return
     const after = await readText($, out.filePath)
     const before = typeof out.originalFile === 'string' ? out.originalFile : after === null ? null : await gitBefore($, out.filePath)
-    if (after !== null && before !== null) files.push({ path: out.filePath, before, after })
+    if (after !== null && before !== null) files.push({ path: out.filePath, before, after, lines: Array.isArray(out.structuredPatch) ? countLines(out.structuredPatch) : null })
   } else if (tool === 'Write') {
     if (typeof out.filePath !== 'string' || typeof out.content !== 'string') return
     const before = typeof out.originalFile === 'string' ? out.originalFile : out.type === 'create' ? '' : await gitBefore($, out.filePath)
-    if (before !== null) files.push({ path: out.filePath, before, after: out.content })
+    const patched = Array.isArray(out.structuredPatch) && out.structuredPatch.length > 0
+    const lines = out.type === 'create' ? { add: textLines(out.content), del: 0 } : patched ? countLines(out.structuredPatch) : before === out.content ? { add: 0, del: 0 } : null
+    if (before !== null) files.push({ path: out.filePath, before, after: out.content, lines })
   } else if (tool === 'Bash') {
     const diff = out.bashEditDiff
     const listed = Array.isArray(diff?.files) ? diff.files : []
     const named = Array.isArray(diff?.changedFiles) ? diff.changedFiles.filter(p => typeof p === 'string') : []
     const seen = new Set(listed.map(f => f?.filePath))
     for (const f of [...listed, ...named.filter(p => !seen.has(p)).map(filePath => ({ filePath }))]) {
-      const file = await bashFile($, f)
+      const file = await bashFile($, f, countedLines(diff, f?.filePath))
       if (file) files.push(file)
     }
   }
   if (!files.length) return
-  changes.push({ label: `${tool} · ${files.map(f => f.path).join(', ')}`, files })
+  changes.push({ tool, files })
   if (changes.length > KEEP) changes.shift()
 }
 
-// Paths under the session's folder stay relative in the diff view; others keep their name
-const relative = (path, cwd) => (cwd && path.startsWith(cwd.replace(/\/+$/, '') + '/') ? path.slice(cwd.replace(/\/+$/, '').length + 1) : nameOf(path))
+// The path inside the session's folder (the project), or null outside it
+function inside(path, cwd) {
+  const base = typeof cwd === 'string' ? cwd.replace(/\/+$/, '') : ''
+  if (!base || !path.startsWith(base + '/')) return null
+  const rel = path.slice(base.length + 1)
+  return rel.split('/').some(part => part === '..' || part === '.' || part === '') ? null : rel
+}
 
-// Write before and after into two folders and open them in Zed (one file: the files themselves)
-async function openInEditor($, files) {
+// Where a file's copies go in the diff folders: its path in the project, else its name
+const layout = (path, cwd) => inside(path, cwd) ?? (nameOf(path).replace(/^\.\.?$/, '_') || '_')
+
+// A change as one line: the tool, then each file (relative in the project, else absolute) and its lines
+function describe(change, cwd) {
+  const file = f => safe(inside(f.path, cwd) ?? f.path) + (f.lines ? ` +${f.lines.add} −${f.lines.del}` : '')
+  return `${change.tool} · ${change.files.map(file).join(', ')}`
+}
+
+// Write before and after into two folders and open them in Zed (one file: the files themselves).
+// Paths inside `root` (the project, or the repository for /mutedit git) keep their folders.
+async function openInEditor($, files, root) {
   const { scratchpadDir } = await $.session.info().catch(() => ({}))
-  const cwd = await $.session.cwd().catch(() => '')
+  const cwd = root ?? await $.session.cwd().catch(() => '')
   const base = `${scratchpadDir || '/tmp'}/mutedit-diff/${Date.now()}`
   const pairs = []
-  for (const f of files) {
-    const rel = relative(f.path, cwd)
-    await $.fs.write(`${base}/before/${rel}`, f.before)
-    await $.fs.write(`${base}/after/${rel}`, f.after)
-    pairs.push(rel)
+  try {
+    for (const [i, f] of files.entries()) {
+      let rel = layout(f.path, cwd)
+      if (pairs.includes(rel)) rel = `${i + 1}-${rel}`  // two files of one name from outside the project
+      await $.fs.write(`${base}/before/${rel}`, f.before)
+      await $.fs.write(`${base}/after/${rel}`, f.after)
+      pairs.push(rel)
+    }
+  } catch (err) {
+    return `could not write the copies to ${safe(base)}: ${safe(String(err?.message ?? err).slice(0, 300))}`
   }
   const [a, b] = files.length === 1 ? [`${base}/before/${pairs[0]}`, `${base}/after/${pairs[0]}`] : [`${base}/before`, `${base}/after`]
   const ran = await $.process.run([EDITOR, '--existing', '--diff', a, b], { timeoutMs: 15000 }).catch(err => ({ exitCode: -1, stderr: String(err?.message ?? err) }))
@@ -258,12 +289,13 @@ async function diffCommand($, n) {
   if (!Number.isInteger(n) || n < 1 || n > changes.length) return `no change ${safe(String(n))}: 1 to ${changes.length}, see /mutedit list`
   const change = changes[changes.length - n]
   const failed = await openInEditor($, change.files)
-  return failed ?? `opened in ${EDITOR}: ${safe(change.label)}`
+  return failed ?? `opened in ${EDITOR}: ${describe(change, await $.session.cwd().catch(() => ''))}`
 }
 
-function listCommand() {
+async function listCommand($) {
   if (!changes.length) return 'no changes remembered in this session yet'
-  return changes.map((c, i) => `${changes.length - i} · ${safe(c.label)}`).reverse().join('\n')
+  const cwd = await $.session.cwd().catch(() => '')
+  return changes.map((c, i) => `${changes.length - i} · ${describe(c, cwd)}`).reverse().join('\n')
 }
 
 // Uncommitted changes against HEAD, else the last commit against its parent
@@ -273,7 +305,7 @@ async function gitCommand($) {
   if (!top || top.exitCode !== 0) return 'not in a git repository'
   const root = top.stdout.trim()
   const inRoot = argv => $.process.run(['git', ...argv], { cwd: root, timeoutMs: 10000 }).catch(() => null)
-  const names = async argv => ((await inRoot(argv))?.stdout ?? '').split('\n').filter(Boolean)
+  const names = async argv => ((await inRoot([...argv, '-z']))?.stdout ?? '').split('\0').filter(Boolean)
   let [from, to, what] = ['HEAD', null, 'uncommitted changes']
   let paths = await names(['diff', '--name-only', 'HEAD'])
   if (!paths.length) {
@@ -288,7 +320,7 @@ async function gitCommand($) {
     const after = to ? await show(to, p) : (await readText($, `${root}/${p}`)) ?? ''
     files.push({ path: `${root}/${p}`, before, after })
   }
-  const failed = await openInEditor($, files)
+  const failed = await openInEditor($, files, root)
   return failed ?? `opened in ${EDITOR}: ${what}, ${files.length} file${files.length === 1 ? '' : 's'}`
 }
 
@@ -312,7 +344,7 @@ export function register(on) {
     const arg = typeof e.args === 'string' ? e.args.trim().toLowerCase() : ''
     if (arg === '') return { text: await menu($) }
     if (arg === 'on' || arg === 'off') return { text: await turn($, arg === 'on') }
-    if (arg === 'list') return { text: listCommand() }
+    if (arg === 'list') return { text: await listCommand($) }
     if (arg === 'git') return { text: await gitCommand($) }
     const d = /^diff(?:\s+(\S+))?$/.exec(arg)
     if (d) return { text: await diffCommand($, d[1] === undefined ? 1 : /^\d+$/.test(d[1]) ? Number(d[1]) : d[1]) }

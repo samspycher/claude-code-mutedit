@@ -331,7 +331,7 @@ if [ $LIVE = 1 ]; then
   slash "/mutedit on"
   wait_answer on; check "/mutedit on: no answer exactly 'mutedit: on'" $?
 
-  # 2. On: every edit is one line, also in ctrl+o
+  # 2. On: every edit is one line; ctrl+o (the detailed view) shows every diff, closing it folds them again
   open_session "--plugin-dir $MOD"
   capture "$OUT/live-mod.txt"
   check_mod_view "$OUT/live-mod.txt" "mod"
@@ -339,14 +339,28 @@ if [ $LIVE = 1 ]; then
   wait_for "Showing detailed transcript"; check "ctrl+o: detailed view did not open" $?
   sleep 2
   capture "$OUT/live-mod-ctrlo.txt"
-  check_mod_view "$OUT/live-mod-ctrlo.txt" "ctrl+o"
+  n=$(grep -cE "$MOD_LINE" "$OUT/live-mod-ctrlo.txt"); [ "$n" = 0 ]; check "ctrl+o: mod lines $n, expected 0" $?
+  n=$(grep -cE "$STOCK_DIFF" "$OUT/live-mod-ctrlo.txt"); [ "$n" -ge 30 ]; check "ctrl+o: diff blocks $n, expected >= 30" $?
+  tmux send-keys -t $TMUX_NAME C-o; sleep 2
+  capture "$OUT/live-mod-back.txt"
+  n=$(grep -cE "$MOD_LINE" "$OUT/live-mod-back.txt"); [ "$n" = 46 ]; check "ctrl+o closed: mod lines $n, expected 46" $?
 
-  # 3. Off in the same session: rows already drawn keep one line, also on a redraw by ctrl+o
-  tmux send-keys -t $TMUX_NAME C-o; sleep 1
+  # 2b. /mutedit diff, list, git in a resumed session: no change was made in it, the folder is no repository
+  slash "/mutedit list"
+  wait_answer "no changes remembered in this session yet"; check "/mutedit list: no answer 'no changes remembered in this session yet'" $?
+  slash "/mutedit diff"
+  wait_answer "no changes remembered in this session yet (Claude Code's record missing, or none made); try /mutedit git"; check "/mutedit diff: no answer about no changes" $?
+  slash "/mutedit git"
+  wait_answer "not in a git repository"; check "/mutedit git: no answer 'not in a git repository'" $?
+
+  # 3. Off in the same session: rows already drawn keep one line once the detailed view closes again
   slash "/mutedit off"
   wait_answer off; check "/mutedit off: no answer exactly 'mutedit: off'" $?
   tmux send-keys -t $TMUX_NAME C-o
   wait_for "Showing detailed transcript"; sleep 2
+  capture "$OUT/live-off-ctrlo.txt"
+  n=$(grep -cE "$STOCK_DIFF" "$OUT/live-off-ctrlo.txt"); [ "$n" -ge 30 ]; check "off, ctrl+o: diff blocks $n, expected >= 30" $?
+  tmux send-keys -t $TMUX_NAME C-o; sleep 2
   capture "$OUT/live-off-redraw.txt"
   n=$(grep -cE "$MOD_LINE" "$OUT/live-off-redraw.txt"); [ "$n" = 46 ]; check "off, redraw: old rows one line $n, expected 46" $?
   n=$(grep -cE "$STOCK_DIFF" "$OUT/live-off-redraw.txt"); [ "$n" = 0 ]; check "off, redraw: stock diff lines $n, expected 0" $?
